@@ -2,20 +2,23 @@ import os, time, base64, random, json, codecs, signal, threading, requests, hmac
 from datetime import datetime
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.backends import default_backend
+import telebot
+
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-ex = False
-sc = 0
-failed = 0
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "9044347312:AAHju-CfIJ3Zq8xBd6MHBHGGcTHzCrNle0c")
+MAX_COUNT = 50
+DEFAULT_WORKERS = 30
 
+bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
+
+ex = False
 aj = "accounts.json"
 at = "accs.txt"
 aa = {}
 
-save_queue = []
-save_lock = threading.Lock()
-BATCH_SIZE = 10
-REST_TIME = 2
+file_lock = threading.Lock()
+job_lock = threading.Lock()
 
 TARGET_BIO = "[b][c]FFGLORY BOT BY :   YAZAN"
 
@@ -37,28 +40,30 @@ def gn(prefix):
 
 def le():
     global aa
-    if os.path.exists(aj):
-        try:
-            with open(aj, "r", encoding="utf-8") as f:
-                aa = json.load(f)
-        except Exception:
-            aa = {}
+    with file_lock:
+        if os.path.exists(aj):
+            try:
+                with open(aj, "r", encoding="utf-8") as f:
+                    aa = json.load(f)
+            except Exception:
+                aa = {}
 
 def sa(uid, pw, nm, gid, rg):
     global aa
-    try:
-        aa[str(uid)] = pw
-        tmp = aj + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(aa, f, indent=2)
-        if os.path.exists(aj):
-            os.replace(tmp, aj)
-        else:
-            os.rename(tmp, aj)
-        with open(at, "a", encoding="utf-8") as f:
-            f.write(f"{uid}|{pw}|{nm}|{gid}|{rg}\n")
-    except Exception:
-        pass
+    with file_lock:
+        try:
+            aa[str(uid)] = pw
+            tmp = aj + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(aa, f, indent=2)
+            if os.path.exists(aj):
+                os.replace(tmp, aj)
+            else:
+                os.rename(tmp, aj)
+            with open(at, "a", encoding="utf-8") as f:
+                f.write(f"{uid}|{pw}|{nm}|{gid}|{rg}\n")
+        except Exception:
+            pass
 
 def _enc(h):
     d = bytes.fromhex(h)
@@ -362,7 +367,6 @@ def _claim_avatar(jwt, client_url, avatar_id=102000007):
     except Exception:
         return None
 
-
 def _choose_head_pic(jwt, client_url, head_pic_id):
     if not client_url.endswith("/"):
         client_url += "/"
@@ -385,7 +389,6 @@ def _choose_head_pic(jwt, client_url, head_pic_id):
         return r.status_code == 200
     except Exception:
         return False
-
 
 def _update_bio(jwt, bio_url, max_retries=4):
     for attempt in range(max_retries):
@@ -411,10 +414,9 @@ def _update_bio(jwt, bio_url, max_retries=4):
             time.sleep(random.uniform(0.2, 0.7) * (attempt + 1))
     return False
 
-
 def zbiii(region, prefix, base_pw, stop):
     for att in range(5):
-        if stop[0]: return None
+        if stop[0] or ex: return None
         try:
             s = requests.Session()
             pw = base_pw if base_pw else gen_pw()
@@ -458,7 +460,6 @@ def zbiii(region, prefix, base_pw, stop):
                                 .encode("unicode_escape").decode("utf-8"), "unicode_escape").encode("latin1")
 
             name = gn(prefix)
-
             lang = rl.get(region.upper(), "en")
             pd = _bp({1: name, 2: at, 3: oid, 5: 102000007, 6: 4, 7: 1, 13: 1, 14: fld,
                       15: lang, 16: 1, 17: 1, 20: "1.132.6", 21: 1,
@@ -492,7 +493,7 @@ def zbiii(region, prefix, base_pw, stop):
             th.start()
             t0 = time.time()
             while not st.get("ready") and time.time() - t0 < 25:
-                if stop[0]: sd[0] = True; return None
+                if stop[0] or ex: sd[0] = True; return None
                 time.sleep(0.1)
             if not st.get("ready"): sd[0] = True; continue
             return {"name": name, "uid": uid, "password": pw, "access_token": at,
@@ -502,102 +503,202 @@ def zbiii(region, prefix, base_pw, stop):
         time.sleep(0.3)
     return None
 
-def _flush_batch(batch, stop):
-    global ex
-    if not batch:
-        return
-    for acc in batch:
-        sa(acc["uid"], acc["password"], acc["name"],
-           acc["account_id"], acc.get("region", "ME"))
-    for acc in batch:
-        try:
-            if acc.get("stop"):
-                acc["stop"][0] = True
-        except Exception:
-            pass
-    if stop[0] or ex:
-        return
-    t0 = time.time()
-    while time.time() - t0 < REST_TIME:
-        if stop[0] or ex:
-            return
-        time.sleep(0.2)
+def format_status_text(done, failed, finished=False):
+    header = "✅ تم الانتهاء" if finished else "⏳ جاري الانشاء"
+    return (
+        f"<b>{header}</b>\n"
+        f"<pre>"
+        f"الناجح                      الفاشل\n"
+        f"  {done:<10}                  {failed}"
+        f"</pre>"
+    )
 
-def wk(region, prefix, target, stop, st):
-    global sc, failed, save_queue
-    while not ex:
-        if sc >= target: break
-        acc = zbiii(region, prefix, "", stop)
-        if acc:
-            with save_lock:
-                sc += 1
-                n = sc
-                save_queue.append(acc)
-            e = time.time() - st
-            print(f" - Uid => {acc['uid']} | Pw => {acc['password']} | Name => {acc['name']}| Game Id => {acc['account_id']}| \033[97mGen => {n}")
-            with save_lock:
-                should_flush = (len(save_queue) >= BATCH_SIZE) or (sc >= target)
-                batch_to_save = save_queue[:] if should_flush else []
-                if should_flush:
-                    save_queue.clear()
-            if should_flush and batch_to_save:
-                _flush_batch(batch_to_save, stop)
-        else:
-            with save_lock:
-                failed += 1
-        time.sleep(random.uniform(0.1, 0.3))
+def run_generation_job(chat_id, region, prefix, target):
+    results = []
+    job_lock_obj = threading.Lock()
+    state_box = {"done": 0, "failed": 0}
+    stop = [False]
+    finished_event = threading.Event()
+    start_ts = time.time()
+
+    status_msg = bot.send_message(
+        chat_id,
+        format_status_text(0, 0, finished=False)
+    )
+
+    def progress_updater():
+        last_shown = (-1, -1)
+        while not finished_event.is_set() and not ex:
+            with job_lock_obj:
+                cur = (state_box["done"], state_box["failed"])
+            if cur != last_shown:
+                try:
+                    bot.edit_message_text(
+                        format_status_text(cur[0], cur[1], finished=False),
+                        chat_id=chat_id,
+                        message_id=status_msg.message_id
+                    )
+                    last_shown = cur
+                except Exception:
+                    pass
+            finished_event.wait(2.0)
+
+    updater_thread = threading.Thread(target=progress_updater, daemon=True)
+    updater_thread.start()
+
+    def worker():
+        while not ex and not stop[0]:
+            with job_lock_obj:
+                if state_box["done"] >= target:
+                    return
+            acc = zbiii(region, prefix, "", stop)
+            if acc:
+                should_stop_now = False
+                with job_lock_obj:
+                    if state_box["done"] < target:
+                        state_box["done"] += 1
+                        results.append(acc)
+                        sa(acc["uid"], acc["password"], acc["name"], acc["account_id"], acc.get("region", region))
+                        if state_box["done"] >= target:
+                            stop[0] = True
+                            should_stop_now = True
+                    else:
+                        should_stop_now = True
+                try:
+                    if acc.get("stop"):
+                        acc["stop"][0] = True
+                except Exception:
+                    pass
+                if should_stop_now:
+                    return
+            else:
+                with job_lock_obj:
+                    if not stop[0]:
+                        state_box["failed"] += 1
+            time.sleep(random.uniform(0.1, 0.25))
+
+    workers_num = min(DEFAULT_WORKERS, max(1, target))
+    threads = [threading.Thread(target=worker, daemon=True) for _ in range(workers_num)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    finished_event.set()
+    updater_thread.join(timeout=2.0)
+
+    elapsed = time.time() - start_ts
+    mins, secs = int(elapsed // 60), int(elapsed % 60)
+
+    with job_lock_obj:
+        final_done = state_box["done"]
+        final_failed = state_box["failed"]
+
+    try:
+        bot.edit_message_text(
+            format_status_text(final_done, final_failed, finished=True),
+            chat_id=chat_id,
+            message_id=status_msg.message_id
+        )
+    except Exception:
+        pass
+
+    if not results:
+        bot.send_message(chat_id, f"❌ تعذّر توليد أي حساب خلال <b>{mins}m {secs}s</b>.")
+        return
+
+    file_name = f"accounts_{region}_{len(results)}.txt"
+    try:
+        with open(file_name, "w", encoding="utf-8") as f:
+            for acc in results:
+                f.write(f"{acc['uid']}|{acc['password']}|{acc['name']}|{acc['account_id']}|{acc['region']}\n")
+
+        with open(file_name, "rb") as doc:
+            bot.send_document(
+                chat_id,
+                doc,
+                caption=(
+                    f"📄 <b>ملف الحسابات الجاهزة</b>\n"
+                    f"• المنطقة: <code>{region}</code>\n"
+                    f"• الناجح: <b>{final_done}</b> | الفاشل: <b>{final_failed}</b>\n"
+                    f"• الوقت: <b>{mins}m {secs}s</b>"
+                )
+            )
+    finally:
+        if os.path.exists(file_name):
+            try:
+                os.remove(file_name)
+            except Exception:
+                pass
+
+@bot.message_handler(commands=["start", "help"])
+def handle_start(message):
+    bot.reply_to(
+        message,
+        "أهلاً مهدي! استخدم الأمر:\n<code>/gen me name 5</code>\n\n"
+        "• <code>me</code>: الريجون (افتراضي ME)\n"
+        "• <code>name</code>: بادئة الاسم\n"
+        f"• <code>5</code>: العدد المطلوب (الحد الأقصى {MAX_COUNT})"
+    )
+
+@bot.message_handler(commands=["gen"])
+def handle_gen(message):
+    parts = message.text.strip().split()
+    if len(parts) < 4:
+        bot.reply_to(
+            message,
+            "⚠️ الصيغة الصحيحة:\n<code>/gen me name 5</code>"
+        )
+        return
+
+    region = parts[1].upper().strip() or "ME"
+    prefix = parts[2].strip() or "name"
+    try:
+        target = int(parts[3].strip())
+    except ValueError:
+        bot.reply_to(message, "⚠️ العدد يجب أن يكون رقماً صحيحاً، مثال: <code>/gen me name 5</code>")
+        return
+
+    if target < 1:
+        bot.reply_to(message, "⚠️ العدد يجب أن يكون 1 أو أكثر.")
+        return
+
+    if target > MAX_COUNT:
+        bot.reply_to(message, f"⚠️ الحد الأقصى المسموح في الأمر الواحد هو <b>{MAX_COUNT}</b>.")
+        return
+
+    if job_lock.locked():
+        bot.reply_to(message, "⏳ يوجد طلب توليد قيد التنفيذ حالياً، انتظر حتى ينتهي.")
+        return
+
+    def guarded_job():
+        with job_lock:
+            run_generation_job(message.chat.id, region, prefix, target)
+
+    threading.Thread(target=guarded_job, daemon=True).start()
 
 def main():
-    global sc, failed
-
-    try:
-        from cfonts import render
-        print(render('YAZAN', colors=['white', 'red'], align='center'))
-    except Exception:
-        print("\n\t\tYAZAN\n")
+    global ex
+    if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN":
+        print("Error: Set BOT_TOKEN first.")
+        sys.exit(1)
 
     le()
-
-    region = input(" - Region : ").upper().strip()
-    if not region:
-        region = "ME"
-    prefix = input(" - Name : ").strip() or "name"
-    try:
-        target = int(input(" - Count : ").strip() or "1")
-    except ValueError:
-        return
-
-    st = time.time()
-
-    WORKER_COUNT = 66
-    W = WORKER_COUNT
-    if target < W:
-        W = max(1, target)
-
-    stop = [False]
 
     def _sig(s=None, f=None):
         global ex
         ex = True
-        stop[0] = True
+        try:
+            bot.stop_polling()
+        except Exception:
+            pass
         sys.exit(0)
+
     signal.signal(signal.SIGINT, _sig)
     signal.signal(signal.SIGTERM, _sig)
 
-    threads = []
-    for i in range(W):
-        t = threading.Thread(target=wk, args=(region, prefix, target, stop, st), daemon=True)
-        t.start()
-        threads.append(t)
-
-    for t in threads:
-        t.join()
-
-    e = time.time() - st
-    print(f"\nCount => {sc} | Time => {int(e//60)}m {int(e%60)}s\033[0m")
+    print("Bot is running...")
+    bot.infinity_polling(skip_pending=True, timeout=20, long_polling_timeout=20)
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        pass
+    main()
